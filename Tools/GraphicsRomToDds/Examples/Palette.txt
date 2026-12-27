@@ -1,0 +1,6 @@
+# One RGB or RGBA hex color per line. The first entry is outside the chosen palette.
+11223344
+00000000
+F02010
+20D04080
+4070E0FF

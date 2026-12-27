@@ -16,7 +16,7 @@ Keep the existing root `Kikikai.cpp` and `Arcade/` directory available as resear
 
 ## 2. Repository and reference analysis
 
-The repository is a greenfield project. It contains `AGENTS.md`, formatting and lint configuration, an existing GitHub Actions workflow, the MAME driver, and eleven ROM files under `Arcade/`. There is currently no Visual Studio solution or native project.
+The repository is a greenfield project. It contains `AGENTS.md`, formatting and lint configuration, GitHub Actions, the MAME driver, and eleven reference ROM files under `Arcade/`. `Kikikai.slnx` now contains `GraphicsRomToDds`, a standalone generic development tool. The native game projects are still planned.
 
 The MAME driver is a hardware description and emulation integration layer. The original executable game instructions reside in the program ROMs. The driver supplies useful information about the board's display, input, audio and scheduling characteristics. The observations below concern the original `kikikai` machine configuration. The file also implements other games and board variants.
 
@@ -42,7 +42,7 @@ The development environment was verified on 27 December 2026. Visual Studio Comm
 | Platform | `x64` |
 | Configurations | `Debug` and `Release` |
 | Platform toolset | `v145` |
-| Language | ISO C++23 (`/std:c++23`, MSBuild value `stdcpp23`), subject to the language-mode decision below |
+| Language | ISO C++23 (`/std:c++23`, MSBuild value `stdcpp23`) |
 | Conformance and warnings | `/permissive-`, `/W4`, `/WX` |
 | Floating point and CPU | `/fp:precise`, `/arch:AVX2` |
 | Graphics | Direct3D 12, DXGI, Windows SDK HLSL compiler |
@@ -51,7 +51,7 @@ The development environment was verified on 27 December 2026. Visual Studio Comm
 | Output | `x64/Debug/` and `x64/Release/` |
 | Unit tests | Visual Studio native C++ test projects, run with `vstest.console.exe` |
 
-`AGENTS.md` currently mandates `/std:c++latest`. MSVC 14.52 introduced the stable `/std:c++23` switch, and the installed MSBuild toolset exposes `stdcpp23`. For an explicitly C++23 project I recommend adopting that switch in all configurations. Record the owner's decision in an ADR and update the language-mode rule before creating the projects. Until that decision is made, `/std:c++latest` is the current repository convention. Check the CI toolchain has MSVC 14.52 support when making the change. [Microsoft's MSVC Build Tools release notes](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc?view=msvc-180)
+MSVC 14.52 introduced the stable `/std:c++23` switch, and the installed MSBuild toolset exposes `stdcpp23`. The repository adopts that language mode for both configurations, as recorded in ADR-002 and `AGENTS.md`. [Microsoft's MSVC Build Tools release notes](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc?view=msvc-180)
 
 Follow the existing naming rules, flat project directories, functional Visual Studio filters, Debug/Release alignment, RAII and two-space Allman formatting. Use the existing GitHub Actions workflow, which discovers a single root solution and `*Tests.vcxproj` projects automatically. MSBuild is the native C++ project build system. [Microsoft MSBuild reference for C++ projects](https://learn.microsoft.com/en-us/cpp/build/reference/msbuild-reference-cpp?view=msvc-180)
 
@@ -91,7 +91,8 @@ kikikai/
     Runtime/Levels/        Independently authored level data
     Runtime/Audio/         Original or licensed audio
     Licenses/              Content licenses
-  Tools/                   BakeTextures.ps1 (proposed)
+  Tools/                   GraphicsRomToDds/ (implemented)
+                           BakeTextures.ps1 (proposed)
   Design/                  NativeGamePlan.md
                            GameDesign.md
                            ADR/
@@ -189,6 +190,8 @@ texconv.exe -ft dds -f R8G8B8A8_UNORM -m 1 -dx10 `
 
 The options select DDS, uncompressed RGBA8, one mip level and the extended DDS header. [Microsoft DirectXTex texconv documentation](https://github.com/microsoft/DirectXTex/wiki/Texconv)
 
+For independently supplied raw indexed graphics binaries, the standalone `Tools/GraphicsRomToDds/` utility now provides configurable bitplane decoding, a text RGBA palette and the same DDS texture format. Its examples and verification use synthetic graphics data.
+
 The converter is development tooling and fits the repository's exception for tools that never ship or link into the executable. Treat approved, offline-baked DDS files as versioned game data and include the corresponding editable sources and bake settings. A normal solution build can validate manifest consistency and copy the ready-made runtime assets, so building or running the game requires only the existing MSVC and Windows SDK toolchain. Record this choice in the asset-format ADR.
 
 ### Native DDS loader
@@ -233,7 +236,7 @@ python Build\CheckProjectFiles.py
 python Build\RunClangTidy.py
 ```
 
-The checkers should enforce project registration, flat layout, functional filters, the header filter registry, Debug/Release alignment, and source formatting and lint rules. The existing CI workflow is configured to build Debug|x64, run tests and clang-tidy on Windows, and check formatting on Linux. The guards in the workflow skip absent inputs and activate those steps when the solution and checkers are added. Keep the gates active and verify Release locally before delivery.
+The checkers should enforce project registration, flat layout, functional filters, the header filter registry, Debug/Release alignment, and source formatting and lint rules. The CI workflow builds Debug|x64, runs the graphics conversion smoke tests and native unit-test suites when present, runs clang-tidy on Windows, and checks formatting on Linux. The root solution and checkers are implemented. Keep the gates active and verify Release locally before delivery.
 
 | Test area | Examples |
 | --- | --- |
@@ -265,4 +268,4 @@ The next implementation step is M1, after the design and language-mode decisions
 
 ## 10. Basis of this plan
 
-Repository reference files inspected were `AGENTS.md`, `.github/workflows/build.yml`, `.clang-tidy`, `.gitignore`, `Kikikai.cpp` and the file inventory of `Arcade/`. Visual Studio and SDK installation details and the compiler language switches were verified locally. DDS format, conversion flags and the D3D12 texture-upload API were checked against Microsoft's documentation. This document proposes future implementation work. The native solution, DDS converter, loader, game source and native assets have yet to be created.
+Repository reference files inspected were `AGENTS.md`, `.github/workflows/build.yml`, `.clang-tidy`, `.gitignore`, `Kikikai.cpp` and the file inventory of `Arcade/`. Visual Studio and SDK installation details and the compiler language switches were verified locally. DDS format, conversion flags and the D3D12 texture-upload API were checked against Microsoft's documentation. This document proposes future implementation work. The root solution and generic graphics-to-DDS converter are implemented. The future PNG baking script, game runtime DDS loader, game-specific source and native assets remain planned.

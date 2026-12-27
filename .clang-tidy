@@ -11,23 +11,20 @@
 # ── Status: CI gates this over the whole tree ──────────────────────────────────────────────
 #
 # `.github/workflows/build.yml` runs clang-tidy on the Windows job, after the build, over every
-# hand-written translation unit in the tree (AGENTS.md §6) -- from the moment Build/RunClangTidy.py
-# exists, which it does not yet, so the step is guarded until it does. It runs through clang's MSVC
+# translation unit registered in the native solution (AGENTS.md §6). It runs through clang's MSVC
 # driver (`--driver-mode=cl`) against the same switches the .vcxproj files set, because the
 # alternative — GNU driver mode against the Windows SDK — disagrees with MSVC in both directions
 # and reports defects that are not there.
 #
-# This repository is GREENFIELD, and at the time of writing it holds no C++ at all. Nothing is
-# grandfathered, a whole-tree pass comes back clean, and a finding is therefore a defect rather
-# than archaeology. That is a claim CI keeps true from the first translation unit onwards; it is
-# not a claim about how careful anyone was. When it breaks, fix the code — do not narrow the
-# filter.
+# The solution's first project is the independent graphics conversion utility. The root MAME
+# research driver is outside solution registration. Findings in native projects are resolved in
+# the source.
 #
 # Run it yourself, on the files you wrote, before you push. From a Developer PowerShell (the
 # INCLUDE variable is what makes the Windows SDK visible to clang):
 #
-#   clang-tidy --quiet <Project>/YourNewFile.cpp -- --driver-mode=cl /std:c++latest /EHsc `
-#     /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_DEBUG /I <Project>
+#   clang-tidy --quiet <Project>/YourNewFile.cpp -- --driver-mode=cl /clang:-std=c++23 /EHsc `
+#     /DUNICODE /D_UNICODE /D_DEBUG /I <Project>
 #
 # UNICODE and _UNICODE are not optional in that command. Every project sets CharacterSet=Unicode,
 # so `IDC_ARROW` is `MAKEINTRESOURCEW`; without the defines clang-tidy reports a type error at
@@ -52,8 +49,7 @@
 # Four rules of AGENTS.md §1 this file cannot express — R2's banned type affixes, R7's file naming
 # and .vcxproj/.filters registration, R11's standing spelling families, and §2's flat project
 # directories — are checked by Build/CheckProjectFiles.py, which runs in the same CI job that
-# builds, once somebody writes it (AGENTS.md §6). A check that exists somewhere is worth more
-# than a rule everyone is asked to remember.
+# builds the solution (AGENTS.md §6).
 #
 # readability-identifier-length is deliberately NOT enabled. Its defaults reject the domain
 # vocabulary this codebase is built on — x, y, _a, _b — and short names here are precise, not lazy.
@@ -96,18 +92,17 @@ WarningsAsErrors: '*'
 # THIS ALTERNATION IS A PROJECT REGISTRY. It names the projects whose headers are linted, so
 # ADDING A PROJECT MEANS ADDING IT HERE -- a project missing from this list is a project whose
 # headers are checked by nothing at all, with no finding and no warning to say so. It is the
-# quietest way to lose a gate, which is why Build/CheckProjectFiles.py should be written to
-# compare this list against the solution rather than trusting anyone to remember.
+# quietest way to lose a gate; Build/CheckProjectFiles.py verifies registered headers against
+# this expression.
 #
-# Only the `<Something>Tests` convention is seeded, because that is all this repository has agreed
-# on so far. The first project to be created adds its own name here, as `(<Project>|[A-Za-z0-9]+Tests)`.
+# GraphicsRomToDds is the first registered native project. Future projects extend the alternation.
 #
 # [/\\], not '/'. On a Windows Clang build the paths arrive with backslashes, so a filter anchored
 # on a forward slash matches no header at all and silently suppresses every in-build diagnostic.
 # The pattern matches headers sitting DIRECTLY in a project folder, which is every hand-written
 # one (AGENTS.md §2's flat-directory rule). A bare `.*` would also match build output and the
 # Windows SDK, and most of what it reported would be from headers nobody here wrote.
-HeaderFilterRegex: '([A-Za-z0-9]+Tests)[/\\][A-Za-z0-9]+\.h$'
+HeaderFilterRegex: '(GraphicsRomToDds|[A-Za-z0-9]+Tests)[/\\][A-Za-z0-9]+\.h$'
 
 # A `Resource.h` is written by the Visual Studio resource editor, not by hand. Its
 # `#define IDC_STATIC -1` trips bugprone-macro-parentheses, and the fix would be undone the next
@@ -131,6 +126,8 @@ CheckOptions:
 
   # ── Functions: PascalCase ──────────────────────────────────────────────────────────
   - { key: readability-identifier-naming.FunctionCase,             value: CamelCase  }
+  # The Unicode Windows console entry point has a fixed CRT ABI name.
+  - { key: readability-identifier-naming.FunctionIgnoredRegexp,    value: '^wmain$'  }
   - { key: readability-identifier-naming.MethodCase,               value: CamelCase  }
 
   # ── Constants: UPPER_CASE (R3); enumerators stay PascalCase above ──────────────────

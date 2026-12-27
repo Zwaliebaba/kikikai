@@ -1,0 +1,14 @@
+# Synthetic 3 x 2 pixel tiles in a two-plane layout.
+# Three bytes for plane 0 followed by three bytes for plane 1.
+tile_width = 3
+tile_height = 2
+tile_count = 3
+element_stride_bits = 8
+base_offset_bits = 0
+plane_offsets = 0, 0x18
+x_offsets = 0, 1, 2
+y_offsets = 0, 3
+atlas_columns = 2
+palette_offset = 1
+bit_order = msb_first
+invert_bits = false
