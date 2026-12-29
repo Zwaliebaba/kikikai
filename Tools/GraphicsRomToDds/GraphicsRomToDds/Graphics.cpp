@@ -2,10 +2,12 @@
 #include "PathText.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace RomGraphics
 {
@@ -104,13 +106,99 @@ void ValidateInputs(const Layout& _layout, std::size_t _romByteCount, std::size_
   return (static_cast<std::uint32_t>(_bytes[byteIndex]) >> shift) & 1u;
 }
 
+[[nodiscard]] std::uint32_t ReadBits(std::span<const std::uint8_t> _bytes, std::uint64_t _baseOffsetBits,
+                                     std::span<const std::uint64_t> _offsetsBits, BitOrder _bitOrder, bool _invertBits)
+{
+  std::uint32_t value = 0;
+  for (std::size_t index = 0; index < _offsetsBits.size(); ++index)
+  {
+    auto bit = ReadBit(_bytes, _baseOffsetBits + _offsetsBits[index], _bitOrder);
+    if (_invertBits)
+    {
+      bit ^= 1u;
+    }
+    value |= bit << index;
+  }
+  return value;
+}
+
+void ValidatePaletteChannel(const PaletteChannel& _channel, std::string_view _name, bool _required)
+{
+  const auto bitCount = _channel.offsetsBits.size();
+  if (bitCount > 8 || (_required && bitCount == 0))
+  {
+    throw std::runtime_error(std::format("{}_offsets must contain {} offsets.", _name, _required ? "1 to 8" : "at most 8"));
+  }
+  if (!_channel.intensityValues.empty() && (bitCount == 0 || _channel.intensityValues.size() != (std::size_t{1} << bitCount)))
+  {
+    throw std::runtime_error(
+      std::format("{}_values requires channel offsets and exactly one value for each possible channel index.", _name));
+  }
+}
+
+void ValidatePaletteInputs(const PaletteFormat& _format, std::size_t _romByteCount)
+{
+  if (_format.colorCount == 0 || _format.entryStrideBits == 0)
+  {
+    throw std::runtime_error("Palette color_count and entry_stride_bits must be positive.");
+  }
+
+  ValidatePaletteChannel(_format.red, "red", true);
+  ValidatePaletteChannel(_format.green, "green", true);
+  ValidatePaletteChannel(_format.blue, "blue", true);
+  ValidatePaletteChannel(_format.alpha, "alpha", false);
+
+  std::uint64_t maxOffsetBits = 0;
+  for (const auto* channel : std::array{&_format.red, &_format.green, &_format.blue, &_format.alpha})
+  {
+    if (!channel->offsetsBits.empty())
+    {
+      maxOffsetBits = std::max(maxOffsetBits, *std::ranges::max_element(channel->offsetsBits));
+    }
+  }
+  const auto lastEntry = CheckedMultiply(_format.colorCount - 1, _format.entryStrideBits);
+  const auto lastBit = CheckedAdd(CheckedAdd(_format.baseOffsetBits, lastEntry), maxOffsetBits);
+  const auto requiredBytes = lastBit / 8 + 1;
+  if (requiredBytes > _romByteCount)
+  {
+    throw std::runtime_error(
+      std::format("Palette format requires at least {} ROM bytes, but only {} were supplied.", requiredBytes, _romByteCount));
+  }
+  for (const auto index : _format.transparentIndices)
+  {
+    if (index >= _format.colorCount)
+    {
+      throw std::runtime_error(std::format("Transparent palette index {} is outside color_count {}.", index, _format.colorCount));
+    }
+  }
+}
+
+[[nodiscard]] std::uint8_t DecodeChannel(const PaletteChannel& _channel, const PaletteFormat& _format, std::span<const std::uint8_t> _bytes,
+                                         std::uint64_t _entryBaseBits)
+{
+  // An absent alpha channel represents an opaque color.
+  if (_channel.offsetsBits.empty())
+  {
+    return 255;
+  }
+  const auto index = ReadBits(_bytes, _entryBaseBits, _channel.offsetsBits, _format.bitOrder, _format.invertBits);
+  if (!_channel.intensityValues.empty())
+  {
+    return _channel.intensityValues[index];
+  }
+
+  // Expand to 8-bit intensity, rounding to the nearest value.
+  const auto maxIndex = (std::uint32_t{1} << _channel.offsetsBits.size()) - 1u;
+  return static_cast<std::uint8_t>((index * 255u + maxIndex / 2u) / maxIndex);
+}
+
 } // namespace
 
 std::vector<std::uint8_t> ReadRomFiles(std::span<const std::filesystem::path> _paths)
 {
   if (_paths.empty())
   {
-    throw std::runtime_error("At least one graphics ROM file is required.");
+    throw std::runtime_error("At least one ROM file is required.");
   }
 
   std::vector<std::uint8_t> bytes;
@@ -145,6 +233,30 @@ std::vector<std::uint8_t> ReadRomFiles(std::span<const std::filesystem::path> _p
   return bytes;
 }
 
+std::vector<Rgba> DecodePalette(const PaletteFormat& _format, std::span<const std::uint8_t> _romBytes)
+{
+  ValidatePaletteInputs(_format, _romBytes.size());
+
+  std::vector<Rgba> palette;
+  if (_format.colorCount > palette.max_size())
+  {
+    throw std::runtime_error("Palette color_count is too large.");
+  }
+  palette.reserve(static_cast<std::size_t>(_format.colorCount));
+  for (std::uint64_t colorIndex = 0; colorIndex < _format.colorCount; ++colorIndex)
+  {
+    const auto entryBaseBits = _format.baseOffsetBits + colorIndex * _format.entryStrideBits;
+    palette.push_back(
+      {DecodeChannel(_format.red, _format, _romBytes, entryBaseBits), DecodeChannel(_format.green, _format, _romBytes, entryBaseBits),
+       DecodeChannel(_format.blue, _format, _romBytes, entryBaseBits), DecodeChannel(_format.alpha, _format, _romBytes, entryBaseBits)});
+  }
+  for (const auto index : _format.transparentIndices)
+  {
+    palette[static_cast<std::size_t>(index)].alpha = 0;
+  }
+  return palette;
+}
+
 Atlas DecodeAtlas(const Layout& _layout, std::span<const std::uint8_t> _romBytes, std::span<const Rgba> _palette)
 {
   ValidateLayout(_layout);
@@ -164,16 +276,7 @@ Atlas DecodeAtlas(const Layout& _layout, std::span<const std::uint8_t> _romBytes
       for (std::uint32_t x = 0; x < _layout.tileWidthPixels; ++x)
       {
         const auto pixelBaseBits = elementBaseBits + _layout.xOffsetsBits[x] + _layout.yOffsetsBits[y];
-        std::uint32_t colorIndex = 0;
-        for (std::size_t plane = 0; plane < _layout.planeOffsetsBits.size(); ++plane)
-        {
-          auto bit = ReadBit(_romBytes, pixelBaseBits + _layout.planeOffsetsBits[plane], _layout.bitOrder);
-          if (_layout.invertBits)
-          {
-            bit ^= 1u;
-          }
-          colorIndex |= bit << plane;
-        }
+        const auto colorIndex = ReadBits(_romBytes, pixelBaseBits, _layout.planeOffsetsBits, _layout.bitOrder, _layout.invertBits);
 
         const auto& color = _palette[static_cast<std::size_t>(_layout.paletteOffset + colorIndex)];
         const auto offset = static_cast<std::size_t>(((tileYPixels + y) * atlas.widthPixels + tileXPixels + x) * BYTES_PER_PIXEL);

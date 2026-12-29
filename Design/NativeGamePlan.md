@@ -190,7 +190,7 @@ texconv.exe -ft dds -f R8G8B8A8_UNORM -m 1 -dx10 `
 
 The options select DDS, uncompressed RGBA8, one mip level and the extended DDS header. [Microsoft DirectXTex texconv documentation](https://github.com/microsoft/DirectXTex/wiki/Texconv)
 
-For independently supplied raw indexed graphics binaries, the standalone `Tools/GraphicsRomToDds/` utility now provides configurable bitplane decoding, a text RGBA palette and the same DDS texture format. Its examples and verification use synthetic graphics data.
+For independently supplied raw indexed graphics binaries, the standalone `Tools/GraphicsRomToDds/` utility now provides configurable bitplane decoding, text RGBA palettes or configured binary palettes including RGB444, and the same DDS texture format. Its examples and verification use synthetic graphics data.
 
 The converter is development tooling and fits the repository's exception for tools that never ship or link into the executable. Treat approved, offline-baked DDS files as versioned game data and include the corresponding editable sources and bake settings. A normal solution build can validate manifest consistency and copy the ready-made runtime assets, so building or running the game requires only the existing MSVC and Windows SDK toolchain. Record this choice in the asset-format ADR.
 

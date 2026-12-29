@@ -31,10 +31,23 @@ def invoke(executable: Path, arguments: list[str], *, success: bool = True) -> s
   return result
 
 
-def arguments_for(layout: Path, palette: Path, output: Path, *roms: Path) -> list[str]:
-  arguments = ["--layout", str(layout), "--palette", str(palette), "--output", str(output)]
+def graphics_arguments(layout: Path, output: Path, *roms: Path) -> list[str]:
+  arguments = ["--layout", str(layout), "--output", str(output)]
   for rom in roms:
     arguments.extend(("--rom", str(rom)))
+  return arguments
+
+
+def arguments_for(layout: Path, palette: Path, output: Path, *roms: Path) -> list[str]:
+  return [*graphics_arguments(layout, output, *roms), "--palette", str(palette)]
+
+
+def binary_arguments_for(
+  layout: Path, palette_format: Path, output: Path, roms: tuple[Path, ...], palette_roms: tuple[Path, ...]
+) -> list[str]:
+  arguments = [*graphics_arguments(layout, output, *roms), "--palette-format", str(palette_format)]
+  for palette_rom in palette_roms:
+    arguments.extend(("--palette-rom", str(palette_rom)))
   return arguments
 
 
@@ -121,6 +134,124 @@ def test_inverted_lsb(executable: Path, directory: Path) -> None:
   validate_dds(output, 2, 4, [colors[index] for index in (1, 0, 0, 1, 0, 1, 1, 0)])
 
 
+def test_binary_rgb444_proms(executable: Path, directory: Path) -> None:
+  output = directory / "rgb444-prom.dds"
+  roms = (EXAMPLES / "Plane0.bin", EXAMPLES / "Plane1.bin")
+  palette_roms = tuple(EXAMPLES / name for name in ("PaletteRed.bin", "PaletteGreen.bin", "PaletteBlue.bin"))
+  invoke(executable, binary_arguments_for(EXAMPLES / "Layout.txt", EXAMPLES / "PaletteFormat.txt", output, roms, palette_roms))
+  colors = [(17, 0, 34, 0), (255, 34, 17, 255), (34, 204, 68, 255), (68, 119, 238, 255)]
+  indices = [0, 1, 2, 3, 0, 1, 3, 2, 1, 2, 1, 0, 1, 3, 0, -1, -1, -1, 0, 2, 3, -1, -1, -1]
+  validate_dds(output, 6, 4, [colors[index] if index >= 0 else TRANSPARENT for index in indices])
+
+
+def four_color_graphics(directory: Path) -> tuple[Path, Path]:
+  layout = directory / "four-color-layout.txt"
+  layout.write_text(
+    "tile_width=4\n"
+    "tile_height=1\n"
+    "tile_count=1\n"
+    "element_stride_bits=8\n"
+    "plane_offsets=1,0\n"
+    "x_offsets=0,2,4,6\n"
+    "y_offsets=0\n"
+    "atlas_columns=1\n",
+    encoding="utf-8",
+  )
+  rom = directory / "four-color.bin"
+  rom.write_bytes(b"\x1b")
+  return layout, rom
+
+
+def test_binary_packed_rgb444(executable: Path, directory: Path) -> None:
+  layout, rom = four_color_graphics(directory)
+  palette_format = directory / "packed-rgb444.txt"
+  palette_format.write_text(
+    "color_count=4\n"
+    "entry_stride_bits=12\n"
+    "red_offsets=3,2,1,0\n"
+    "green_offsets=7,6,5,4\n"
+    "blue_offsets=11,10,9,8\n",
+    encoding="utf-8",
+  )
+  palette_rom = directory / "packed-rgb444.bin"
+  palette_rom.write_bytes(b"\x12\x34\x56\x78\x9a\xbc")
+  output = directory / "packed-rgb444.dds"
+  invoke(executable, binary_arguments_for(layout, palette_format, output, (rom,), (palette_rom,)))
+  validate_dds(output, 4, 1, [(17, 34, 51, 255), (68, 85, 102, 255), (119, 136, 153, 255), (170, 187, 204, 255)])
+
+
+def test_binary_rgba_lookup(executable: Path, directory: Path) -> None:
+  layout, rom = four_color_graphics(directory)
+  palette_format = directory / "custom-rgba.txt"
+  palette_format.write_text(
+    "color_count=4\n"
+    "entry_stride_bits=8\n"
+    "base_offset_bits=8\n"
+    "red_offsets=1,0\n"
+    "green_offsets=3,2\n"
+    "blue_offsets=5,4\n"
+    "alpha_offsets=7,6\n"
+    "red_values=0,16,128,255\n"
+    "bit_order=msb_first\n"
+    "invert_bits=true\n",
+    encoding="utf-8",
+  )
+  palette_rom = directory / "custom-rgba.bin"
+  palette_rom.write_bytes(b"\xaa\xe4\x93\x4e\x39")
+  output = directory / "custom-rgba.dds"
+  invoke(executable, binary_arguments_for(layout, palette_format, output, (rom,), (palette_rom,)))
+  validate_dds(output, 4, 1, [(0, 85, 170, 255), (16, 170, 255, 0), (128, 255, 0, 85), (255, 0, 85, 170)])
+
+
+def test_rejected_binary_palettes(executable: Path, directory: Path) -> None:
+  layout = EXAMPLES / "Layout.txt"
+  palette_format = EXAMPLES / "PaletteFormat.txt"
+  format_text = palette_format.read_text(encoding="utf-8")
+  roms = (EXAMPLES / "Plane0.bin", EXAMPLES / "Plane1.bin")
+  palette_roms = tuple(EXAMPLES / name for name in ("PaletteRed.bin", "PaletteGreen.bin", "PaletteBlue.bin"))
+  bad_format = directory / "bad-palette-format.txt"
+  output = directory / "invalid-palette.dds"
+
+  for bad_text, expected in (
+    (format_text + "unknown_field=1\n", "Unknown palette format setting"),
+    (format_text + "color_count=1\n", "Duplicate palette format setting"),
+    (format_text.replace("color_count = 5", "color_count = 0"), "must be positive"),
+    (format_text.replace("color_count = 5", "color_count = 0xffffffffffffffff"), "exceeds the 64-bit range"),
+    (format_text.replace("blue_offsets = 84, 85, 86, 87\n", ""), "Required palette format setting"),
+    (format_text.replace("red_offsets = 4, 5, 6, 7", "red_offsets = 0,1,2,3,4,5,6,7,8"), "red_offsets must contain"),
+    (format_text + "red_values=0,1\n", "red_values requires"),
+    (format_text + "red_values=256\n", "values must be between 0 and 255"),
+    (format_text + "alpha_values=0\n", "alpha_values requires"),
+    (format_text.replace("transparent_indices = 1", "transparent_indices = 5"), "outside color_count"),
+    (format_text.replace("color_count = 5", "color_count = 4"), "palette colors"),
+  ):
+    bad_format.write_text(bad_text, encoding="utf-8")
+    result = invoke(executable, binary_arguments_for(layout, bad_format, output, roms, palette_roms), success=False)
+    require(expected in result.stderr, f"Expected error containing {expected!r}, got {result.stderr!r}.")
+    require(not output.exists(), "An invalid palette format created an output file.")
+
+  result = invoke(executable, binary_arguments_for(layout, palette_format, output, roms, palette_roms[:2]), success=False)
+  require("Palette format requires at least" in result.stderr, "Truncated palette ROMs should be diagnosed.")
+
+  binary_args = binary_arguments_for(layout, palette_format, output, roms, palette_roms)
+  result = invoke(executable, [*binary_args, "--palette", str(EXAMPLES / "Palette.txt")], success=False)
+  require("Choose exactly one palette input mode" in result.stderr, "Mixed palette modes should be diagnosed.")
+  result = invoke(executable, binary_arguments_for(layout, palette_format, output, roms, ()), success=False)
+  require("both --palette-format and at least one --palette-rom" in result.stderr, "Missing palette ROMs should be diagnosed.")
+  result = invoke(executable, [*graphics_arguments(layout, output, *roms), "--palette-rom", str(palette_roms[0])], success=False)
+  require("both --palette-format and at least one --palette-rom" in result.stderr, "Missing palette format should be diagnosed.")
+
+  alias = directory / "palette-input.dds"
+  alias.write_bytes(palette_roms[0].read_bytes())
+  original = alias.read_bytes()
+  alias_args = binary_arguments_for(layout, palette_format, alias, roms, (alias, *palette_roms[1:]))
+  result = invoke(executable, [*alias_args, "--overwrite"], success=False)
+  require("replace an input file" in result.stderr, "Palette ROM/output aliasing should be diagnosed.")
+  require(alias.read_bytes() == original, "An aliased palette ROM was modified.")
+  require(not output.exists(), "Rejected palette input produced an output file.")
+  require(not list(directory.glob(".romdds-*.tmp")), "Temporary output files were left behind.")
+
+
 def test_rejected_inputs(executable: Path, directory: Path) -> None:
   original_layout = EXAMPLES / "Layout.txt"
   layout_text = original_layout.read_text(encoding="utf-8")
@@ -176,8 +307,12 @@ def main() -> None:
     test_separated_planes(executable, directory)
     test_packed_bits(executable, directory)
     test_inverted_lsb(executable, directory)
+    test_binary_rgb444_proms(executable, directory)
+    test_binary_packed_rgb444(executable, directory)
+    test_binary_rgba_lookup(executable, directory)
+    test_rejected_binary_palettes(executable, directory)
     test_rejected_inputs(executable, directory)
-  print("Passed: DDS headers and exact RGBA pixels, separated/packed bitplanes, LSB order, inversion, validation and safe output replacement.")
+  print("Passed: DDS headers and exact RGBA pixels, bitplanes, text and binary palettes, RGB444, custom channels, validation and safe output replacement.")
 
 
 if __name__ == "__main__":

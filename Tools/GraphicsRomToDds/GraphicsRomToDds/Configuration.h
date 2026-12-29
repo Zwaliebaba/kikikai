@@ -37,7 +37,28 @@ struct Rgba
   std::uint8_t alpha;
 };
 
+struct PaletteChannel
+{
+  std::vector<std::uint64_t> offsetsBits;
+  std::vector<std::uint8_t> intensityValues;
+};
+
+struct PaletteFormat
+{
+  std::uint64_t colorCount = 0;
+  std::uint64_t entryStrideBits = 0;
+  std::uint64_t baseOffsetBits = 0;
+  PaletteChannel red;
+  PaletteChannel green;
+  PaletteChannel blue;
+  PaletteChannel alpha;
+  std::vector<std::uint64_t> transparentIndices;
+  BitOrder bitOrder = BitOrder::MostSignificantFirst;
+  bool invertBits = false;
+};
+
 [[nodiscard]] Layout ReadLayout(const std::filesystem::path& _path);
 [[nodiscard]] std::vector<Rgba> ReadPalette(const std::filesystem::path& _path);
+[[nodiscard]] PaletteFormat ReadPaletteFormat(const std::filesystem::path& _path);
 
 } // namespace RomGraphics
