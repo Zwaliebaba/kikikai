@@ -22,6 +22,8 @@ struct Atlas
 
 [[nodiscard]] std::vector<std::uint8_t> ReadRomFiles(std::span<const std::filesystem::path> _paths);
 
+[[nodiscard]] std::vector<Rgba> DecodePalette(const PaletteFormat& _format, std::span<const std::uint8_t> _romBytes);
+
 [[nodiscard]] Atlas DecodeAtlas(const Layout& _layout, std::span<const std::uint8_t> _romBytes, std::span<const Rgba> _palette);
 
 } // namespace RomGraphics

@@ -21,8 +21,10 @@ struct Options
 {
   std::filesystem::path layoutPath;
   std::filesystem::path palettePath;
+  std::filesystem::path paletteFormatPath;
   std::filesystem::path outputPath;
   std::vector<std::filesystem::path> romPaths;
+  std::vector<std::filesystem::path> paletteRomPaths;
   bool overwrite = false;
   bool help = false;
 };
@@ -32,13 +34,17 @@ void PrintUsage()
   std::cout << "GraphicsRomToDds - configurable indexed graphics decoder\n\n"
                "Usage:\n"
                "  GraphicsRomToDds --rom <file> [--rom <file> ...] --layout <file>\n"
-               "                   --palette <file> --output <file.dds> [--overwrite]\n\n"
-               "  --rom          Raw graphics input. Repeat for ordered concatenation.\n"
-               "  --layout       Text file specifying pixel dimensions and bit offsets.\n"
-               "  --palette      Text file containing RGB or RGBA hex colors.\n"
-               "  --output       Destination DDS atlas. Parent directory must exist.\n"
-               "  --overwrite    Permit replacement of an existing destination file.\n"
-               "  --help, -h     Display this information.\n";
+               "                   --output <file.dds> [--overwrite]\n"
+               "                   --palette <file>\n"
+               "                  OR --palette-format <file> --palette-rom <file> [--palette-rom <file> ...]\n\n"
+               "  --rom             Raw graphics input. Repeat for ordered concatenation.\n"
+               "  --layout          Text file specifying pixel dimensions and bit offsets.\n"
+               "  --palette         Text file containing RGB or RGBA hex colors.\n"
+               "  --palette-format  Configuration for decoding binary palette colors.\n"
+               "  --palette-rom     Binary palette input. Repeat for ordered concatenation.\n"
+               "  --output          Destination DDS atlas. Parent directory must exist.\n"
+               "  --overwrite       Permit replacement of an existing destination file.\n"
+               "  --help, -h        Display this information.\n";
 }
 
 [[nodiscard]] std::filesystem::path ReadPath(int _argc, wchar_t** _argv, int& _index, std::string_view _option)
@@ -82,6 +88,14 @@ void AssignPath(std::filesystem::path& _target, std::filesystem::path _value, st
     {
       AssignPath(options.palettePath, ReadPath(_argc, _argv, index, "--palette"), "--palette");
     }
+    else if (argument == L"--palette-format")
+    {
+      AssignPath(options.paletteFormatPath, ReadPath(_argc, _argv, index, "--palette-format"), "--palette-format");
+    }
+    else if (argument == L"--palette-rom")
+    {
+      options.paletteRomPaths.push_back(ReadPath(_argc, _argv, index, "--palette-rom"));
+    }
     else if (argument == L"--output")
     {
       AssignPath(options.outputPath, ReadPath(_argc, _argv, index, "--output"), "--output");
@@ -100,10 +114,20 @@ void AssignPath(std::filesystem::path& _target, std::filesystem::path _value, st
     }
   }
 
-  if (!options.help &&
-      (options.romPaths.empty() || options.layoutPath.empty() || options.palettePath.empty() || options.outputPath.empty()))
+  if (!options.help)
   {
-    throw std::runtime_error("Specify at least one --rom and all of --layout, --palette and --output. Use --help for usage.");
+    if (options.romPaths.empty() || options.layoutPath.empty() || options.outputPath.empty())
+    {
+      throw std::runtime_error("Specify at least one --rom, --layout and --output. Use --help for usage.");
+    }
+    if (!options.palettePath.empty() && (!options.paletteFormatPath.empty() || !options.paletteRomPaths.empty()))
+    {
+      throw std::runtime_error("Choose exactly one palette input mode: --palette or --palette-format with --palette-rom.");
+    }
+    if (options.palettePath.empty() && (options.paletteFormatPath.empty() || options.paletteRomPaths.empty()))
+    {
+      throw std::runtime_error("Supply --palette or both --palette-format and at least one --palette-rom.");
+    }
   }
   return options;
 }
@@ -131,7 +155,18 @@ void ValidateDestination(const Options& _options)
     }
   };
   verifyDistinct(_options.layoutPath);
-  verifyDistinct(_options.palettePath);
+  if (!_options.palettePath.empty())
+  {
+    verifyDistinct(_options.palettePath);
+  }
+  else
+  {
+    verifyDistinct(_options.paletteFormatPath);
+    for (const auto& path : _options.paletteRomPaths)
+    {
+      verifyDistinct(path);
+    }
+  }
   for (const auto& path : _options.romPaths)
   {
     verifyDistinct(path);
@@ -155,8 +190,18 @@ int Run(int _argc, wchar_t** _argv)
   }
 
   const auto layout = ReadLayout(options.layoutPath);
-  const auto palette = ReadPalette(options.palettePath);
   ValidateDestination(options);
+  std::vector<Rgba> palette;
+  if (!options.palettePath.empty())
+  {
+    palette = ReadPalette(options.palettePath);
+  }
+  else
+  {
+    const auto format = ReadPaletteFormat(options.paletteFormatPath);
+    const auto paletteBytes = ReadRomFiles(options.paletteRomPaths);
+    palette = DecodePalette(format, paletteBytes);
+  }
   const auto romBytes = ReadRomFiles(options.romPaths);
   const auto atlas = DecodeAtlas(layout, romBytes, palette);
   WriteDds(options.outputPath, atlas, options.overwrite);
@@ -164,6 +209,7 @@ int Run(int _argc, wchar_t** _argv)
   std::wcout << L"Wrote " << options.outputPath.wstring() << L"\n"
              << L"  Tiles: " << layout.tileCount << L"\n"
              << L"  Texture: " << atlas.widthPixels << L" x " << atlas.heightPixels << L" (RGBA8 DDS)\n"
+             << L"  Palette colors: " << palette.size() << L"\n"
              << L"  Source bytes: " << romBytes.size() << L"\n";
   return 0;
 }
@@ -178,7 +224,7 @@ int wmain(int _argc, wchar_t** _argv)
   }
   catch (const std::bad_alloc&)
   {
-    std::cerr << "Error: Not enough memory for the supplied graphics data or atlas.\n";
+    std::cerr << "Error: Not enough memory for the supplied graphics data, palette or atlas.\n";
     return 1;
   }
   catch (const std::exception& error)

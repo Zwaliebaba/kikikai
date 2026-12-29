@@ -1,0 +1,11 @@
+# Synthetic RGB444 palette: five entries, upper nibble of each byte.
+# The three independent five-byte input files are concatenated in R, G, B order.
+color_count = 5
+entry_stride_bits = 8
+base_offset_bits = 0
+red_offsets = 4, 5, 6, 7
+green_offsets = 44, 45, 46, 47
+blue_offsets = 84, 85, 86, 87
+bit_order = lsb_first
+invert_bits = false
+transparent_indices = 1

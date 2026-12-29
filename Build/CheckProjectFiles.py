@@ -110,7 +110,8 @@ def load_projects() -> list[Project]:
     raise ValueError("Exactly one root .slnx solution is required.")
   solution = ET.parse(solutions[0]).getroot()
   platforms = {item.attrib["Name"] for item in solution.findall("./Configurations/Platform")}
-  build_types = {item.attrib["Name"] for item in solution.findall("./Configurations/BuildType")}
+  # Visual Studio may omit its default Debug and Release build types when saving a .slnx.
+  build_types = {item.attrib["Name"] for item in solution.findall("./Configurations/BuildType")} or {"Debug", "Release"}
   if platforms != {"x64"} or build_types != {"Debug", "Release"}:
     raise ValueError("The solution must list exactly Debug, Release and x64.")
 

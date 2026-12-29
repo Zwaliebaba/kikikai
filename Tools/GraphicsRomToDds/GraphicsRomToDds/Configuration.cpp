@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -72,14 +73,9 @@ using Settings = std::map<std::string, TextLine, std::less<>>;
   return lines;
 }
 
-[[nodiscard]] Settings ReadSettings(const std::filesystem::path& _path)
+[[nodiscard]] Settings ReadSettings(const std::filesystem::path& _path, std::span<const std::string_view> _validKeys,
+                                    std::string_view _kind)
 {
-  constexpr std::array VALID_KEYS{
-    std::string_view("tile_width"),          std::string_view("tile_height"),      std::string_view("tile_count"),
-    std::string_view("element_stride_bits"), std::string_view("base_offset_bits"), std::string_view("plane_offsets"),
-    std::string_view("x_offsets"),           std::string_view("y_offsets"),        std::string_view("atlas_columns"),
-    std::string_view("palette_offset"),      std::string_view("bit_order"),        std::string_view("invert_bits")};
-
   Settings settings;
   for (const auto& line : ReadTextLines(_path))
   {
@@ -92,9 +88,9 @@ using Settings = std::map<std::string, TextLine, std::less<>>;
 
     const auto key = Trim(text.substr(0, separator));
     const auto value = Trim(text.substr(separator + 1));
-    if (std::ranges::find(VALID_KEYS, key) == VALID_KEYS.end())
+    if (std::ranges::find(_validKeys, key) == _validKeys.end())
     {
-      throw LineError(_path, line.number, std::format("Unknown layout setting '{}'.", key));
+      throw LineError(_path, line.number, std::format("Unknown {} setting '{}'.", _kind, key));
     }
     if (value.empty())
     {
@@ -104,18 +100,19 @@ using Settings = std::map<std::string, TextLine, std::less<>>;
     if (!inserted)
     {
       throw LineError(_path, line.number,
-                      std::format("Duplicate layout setting '{}' (first set on line {}).", key, position->second.number));
+                      std::format("Duplicate {} setting '{}' (first set on line {}).", _kind, key, position->second.number));
     }
   }
   return settings;
 }
 
-[[nodiscard]] const TextLine& RequireSetting(const Settings& _settings, const std::filesystem::path& _path, std::string_view _key)
+[[nodiscard]] const TextLine& RequireSetting(const Settings& _settings, const std::filesystem::path& _path, std::string_view _key,
+                                             std::string_view _kind)
 {
   const auto found = _settings.find(_key);
   if (found == _settings.end())
   {
-    throw std::runtime_error(std::format("{}: Required layout setting '{}' is missing.", PathText(_path), _key));
+    throw std::runtime_error(std::format("{}: Required {} setting '{}' is missing.", PathText(_path), _kind, _key));
   }
   return found->second;
 }
@@ -165,22 +162,22 @@ using Settings = std::map<std::string, TextLine, std::less<>>;
   return ParseUnsigned(found->second.text, _path, found->second.number, _key);
 }
 
-[[nodiscard]] std::vector<std::uint64_t> ParseOffsets(const TextLine& _line, const std::filesystem::path& _path, std::string_view _key)
+[[nodiscard]] std::vector<std::uint64_t> ParseNumberList(const TextLine& _line, const std::filesystem::path& _path, std::string_view _key)
 {
-  std::vector<std::uint64_t> offsets;
+  std::vector<std::uint64_t> numbers;
   std::string_view remaining(_line.text);
   for (;;)
   {
     const auto comma = remaining.find(',');
     const auto item = Trim(remaining.substr(0, comma));
-    offsets.push_back(ParseUnsigned(item, _path, _line.number, _key));
+    numbers.push_back(ParseUnsigned(item, _path, _line.number, _key));
     if (comma == std::string_view::npos)
     {
       break;
     }
     remaining.remove_prefix(comma + 1);
   }
-  return offsets;
+  return numbers;
 }
 
 [[nodiscard]] BitOrder ReadBitOrder(const Settings& _settings, const std::filesystem::path& _path)
@@ -211,12 +208,45 @@ using Settings = std::map<std::string, TextLine, std::less<>>;
   throw LineError(_path, found->second.number, "invert_bits must be true or false.");
 }
 
+[[nodiscard]] PaletteChannel ReadPaletteChannel(const Settings& _settings, const std::filesystem::path& _path, std::string_view _offsetKey,
+                                                std::string_view _valueKey, bool _required)
+{
+  PaletteChannel channel;
+  if (_required)
+  {
+    channel.offsetsBits = ParseNumberList(RequireSetting(_settings, _path, _offsetKey, "palette format"), _path, _offsetKey);
+  }
+  else if (const auto found = _settings.find(_offsetKey); found != _settings.end())
+  {
+    channel.offsetsBits = ParseNumberList(found->second, _path, _offsetKey);
+  }
+
+  if (const auto found = _settings.find(_valueKey); found != _settings.end())
+  {
+    for (const auto value : ParseNumberList(found->second, _path, _valueKey))
+    {
+      if (value > 255)
+      {
+        throw LineError(_path, found->second.number, std::format("'{}' values must be between 0 and 255.", _valueKey));
+      }
+      channel.intensityValues.push_back(static_cast<std::uint8_t>(value));
+    }
+  }
+  return channel;
+}
+
 } // namespace
 
 Layout ReadLayout(const std::filesystem::path& _path)
 {
-  const auto settings = ReadSettings(_path);
-  const auto require = [&](std::string_view _key) -> const TextLine& { return RequireSetting(settings, _path, _key); };
+  constexpr std::array VALID_KEYS{
+    std::string_view("tile_width"),          std::string_view("tile_height"),      std::string_view("tile_count"),
+    std::string_view("element_stride_bits"), std::string_view("base_offset_bits"), std::string_view("plane_offsets"),
+    std::string_view("x_offsets"),           std::string_view("y_offsets"),        std::string_view("atlas_columns"),
+    std::string_view("palette_offset"),      std::string_view("bit_order"),        std::string_view("invert_bits")};
+
+  const auto settings = ReadSettings(_path, VALID_KEYS, "layout");
+  const auto require = [&](std::string_view _key) -> const TextLine& { return RequireSetting(settings, _path, _key, "layout"); };
 
   Layout layout;
   layout.tileWidthPixels = ParseUint32(require("tile_width"), _path, "tile_width");
@@ -226,14 +256,44 @@ Layout ReadLayout(const std::filesystem::path& _path)
   const auto& stride = require("element_stride_bits");
   layout.elementStrideBits = ParseUnsigned(stride.text, _path, stride.number, "element_stride_bits");
   layout.baseOffsetBits = ReadOptionalNumber(settings, _path, "base_offset_bits", 0);
-  layout.planeOffsetsBits = ParseOffsets(require("plane_offsets"), _path, "plane_offsets");
-  layout.xOffsetsBits = ParseOffsets(require("x_offsets"), _path, "x_offsets");
-  layout.yOffsetsBits = ParseOffsets(require("y_offsets"), _path, "y_offsets");
+  layout.planeOffsetsBits = ParseNumberList(require("plane_offsets"), _path, "plane_offsets");
+  layout.xOffsetsBits = ParseNumberList(require("x_offsets"), _path, "x_offsets");
+  layout.yOffsetsBits = ParseNumberList(require("y_offsets"), _path, "y_offsets");
   layout.atlasColumns = ParseUint32(require("atlas_columns"), _path, "atlas_columns");
   layout.paletteOffset = ReadOptionalNumber(settings, _path, "palette_offset", 0);
   layout.bitOrder = ReadBitOrder(settings, _path);
   layout.invertBits = ReadInvertBits(settings, _path);
   return layout;
+}
+
+PaletteFormat ReadPaletteFormat(const std::filesystem::path& _path)
+{
+  constexpr std::array VALID_KEYS{
+    std::string_view("color_count"),   std::string_view("entry_stride_bits"), std::string_view("base_offset_bits"),
+    std::string_view("red_offsets"),   std::string_view("green_offsets"),     std::string_view("blue_offsets"),
+    std::string_view("alpha_offsets"), std::string_view("red_values"),        std::string_view("green_values"),
+    std::string_view("blue_values"),   std::string_view("alpha_values"),      std::string_view("transparent_indices"),
+    std::string_view("bit_order"),     std::string_view("invert_bits")};
+
+  const auto settings = ReadSettings(_path, VALID_KEYS, "palette format");
+  const auto& count = RequireSetting(settings, _path, "color_count", "palette format");
+  const auto& stride = RequireSetting(settings, _path, "entry_stride_bits", "palette format");
+
+  PaletteFormat format;
+  format.colorCount = ParseUnsigned(count.text, _path, count.number, "color_count");
+  format.entryStrideBits = ParseUnsigned(stride.text, _path, stride.number, "entry_stride_bits");
+  format.baseOffsetBits = ReadOptionalNumber(settings, _path, "base_offset_bits", 0);
+  format.red = ReadPaletteChannel(settings, _path, "red_offsets", "red_values", true);
+  format.green = ReadPaletteChannel(settings, _path, "green_offsets", "green_values", true);
+  format.blue = ReadPaletteChannel(settings, _path, "blue_offsets", "blue_values", true);
+  format.alpha = ReadPaletteChannel(settings, _path, "alpha_offsets", "alpha_values", false);
+  if (const auto found = settings.find("transparent_indices"); found != settings.end())
+  {
+    format.transparentIndices = ParseNumberList(found->second, _path, "transparent_indices");
+  }
+  format.bitOrder = ReadBitOrder(settings, _path);
+  format.invertBits = ReadInvertBits(settings, _path);
+  return format;
 }
 
 std::vector<Rgba> ReadPalette(const std::filesystem::path& _path)
